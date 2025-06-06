@@ -1,0 +1,27 @@
+[tool.poetry]
+name = "svg-designer"
+version = "0.1.0"
+description = "Transform text descriptions into professional SVG logos and icons instantly"
+authors = ["User <user@example.com>"]
+readme = "README.md"
+
+[tool.poetry.dependencies]
+python = "^3.10"
+fastmcp = "^0.3.0"
+pydantic = "^2.0.0"
+openai = "^1.0.0"
+vtracer = "^0.6.0"
+aiofiles = "^24.0.0"
+opencv-python = "^4.8.0"
+numpy = "^1.24.0"
+
+
+[tool.poetry.group.dev.dependencies]
+pytest = "^8.4.0"
+black = "^25.1.0"
+flake8 = "^7.2.0"
+mypy = "^1.16.0"
+
+[build-system]
+requires = ["poetry-core"]
+build-backend = "poetry.core.masonry.api"
