@@ -127,9 +127,48 @@ class TestOutputManager:
         session_dirs.sort(key=lambda x: x.stat().st_mtime, reverse=True)
         
         # Remove old sessions
+        cleaned_count = 0
         for old_dir in session_dirs[keep_recent:]:
             shutil.rmtree(old_dir)
             print(f"🗑️  Cleaned up old session: {old_dir.name}")
+            cleaned_count += 1
+        
+        if cleaned_count == 0:
+            print(f"✅ No cleanup needed (keeping {keep_recent} recent sessions)")
+        else:
+            print(f"✅ Cleaned {cleaned_count} old sessions")
+    
+    def get_storage_usage(self) -> dict:
+        """Get storage usage statistics for test outputs"""
+        if not self.base_dir.exists():
+            return {"total_size_mb": 0, "session_count": 0, "sessions": {}}
+        
+        total_size = 0
+        sessions = {}
+        
+        for session_dir in self.base_dir.iterdir():
+            if session_dir.is_dir():
+                session_size = 0
+                file_count = 0
+                
+                for file_path in session_dir.rglob("*"):
+                    if file_path.is_file():
+                        file_size = file_path.stat().st_size
+                        session_size += file_size
+                        file_count += 1
+                
+                sessions[session_dir.name] = {
+                    "size_mb": round(session_size / (1024 * 1024), 2),
+                    "file_count": file_count,
+                    "created": datetime.fromtimestamp(session_dir.stat().st_ctime).strftime("%Y-%m-%d %H:%M")
+                }
+                total_size += session_size
+        
+        return {
+            "total_size_mb": round(total_size / (1024 * 1024), 2),
+            "session_count": len(sessions),
+            "sessions": sessions
+        }
     
     def print_session_summary(self):
         """Print a summary of the current session"""
@@ -181,9 +220,112 @@ def get_output_manager() -> TestOutputManager:
     return output_manager
 
 
-def cleanup_test_outputs():
+def cleanup_test_outputs(keep_recent: int = 5):
     """Clean up old test outputs"""
-    output_manager.cleanup_old_sessions()
+    output_manager.cleanup_old_sessions(keep_recent)
+
+
+def get_storage_stats():
+    """Get and print storage usage statistics"""
+    stats = output_manager.get_storage_usage()
+    
+    print("📊 Test Output Storage Statistics")
+    print("=" * 40)
+    print(f"Total Size: {stats['total_size_mb']:.2f} MB")
+    print(f"Sessions: {stats['session_count']}")
+    print()
+    
+    if stats['sessions']:
+        print("Session Details:")
+        print("-" * 40)
+        for session_name, session_data in sorted(stats['sessions'].items(), reverse=True):
+            print(f"📁 {session_name}")
+            print(f"   Size: {session_data['size_mb']:.2f} MB")
+            print(f"   Files: {session_data['file_count']}")
+            print(f"   Created: {session_data['created']}")
+            print()
+    
+    return stats
+
+
+def cleanup_by_size(max_size_mb: float = 100.0):
+    """Clean up sessions until total size is under the specified limit"""
+    stats = output_manager.get_storage_usage()
+    
+    if stats['total_size_mb'] <= max_size_mb:
+        print(f"✅ Storage usage ({stats['total_size_mb']:.2f} MB) is under limit ({max_size_mb} MB)")
+        return
+    
+    print(f"🗑️  Storage usage ({stats['total_size_mb']:.2f} MB) exceeds limit ({max_size_mb} MB)")
+    print("Cleaning up oldest sessions...")
+    
+    # Sort sessions by creation time (oldest first)
+    session_items = [(name, data) for name, data in stats['sessions'].items()]
+    session_items.sort(key=lambda x: x[1]['created'])
+    
+    total_size = stats['total_size_mb']
+    removed_count = 0
+    
+    for session_name, session_data in session_items:
+        if total_size <= max_size_mb:
+            break
+        
+        session_path = output_manager.base_dir / session_name
+        if session_path.exists():
+            shutil.rmtree(session_path)
+            total_size -= session_data['size_mb']
+            removed_count += 1
+            print(f"🗑️  Removed: {session_name} ({session_data['size_mb']:.2f} MB)")
+    
+    print(f"✅ Cleaned {removed_count} sessions. New size: {total_size:.2f} MB")
+
+
+def cleanup_by_age(max_age_days: int = 7):
+    """Clean up sessions older than specified days"""
+    if not output_manager.base_dir.exists():
+        return
+    
+    import time
+    cutoff_time = time.time() - (max_age_days * 24 * 60 * 60)
+    
+    removed_count = 0
+    for session_dir in output_manager.base_dir.iterdir():
+        if session_dir.is_dir():
+            if session_dir.stat().st_ctime < cutoff_time:
+                shutil.rmtree(session_dir)
+                print(f"🗑️  Removed old session: {session_dir.name}")
+                removed_count += 1
+    
+    if removed_count == 0:
+        print(f"✅ No sessions older than {max_age_days} days found")
+    else:
+        print(f"✅ Cleaned {removed_count} sessions older than {max_age_days} days")
+
+
+def cleanup_empty_sessions():
+    """Remove empty session directories"""
+    if not output_manager.base_dir.exists():
+        return
+    
+    removed_count = 0
+    for session_dir in output_manager.base_dir.iterdir():
+        if session_dir.is_dir():
+            # Check if directory is empty or contains only empty subdirectories
+            has_files = False
+            for item in session_dir.rglob("*"):
+                if item.is_file():
+                    has_files = True
+                    break
+            
+            if not has_files:
+                shutil.rmtree(session_dir)
+                print(f"🗑️  Removed empty session: {session_dir.name}")
+                removed_count += 1
+    
+    if removed_count == 0:
+        print("✅ No empty sessions found")
+    else:
+        print(f"✅ Cleaned {removed_count} empty sessions")
 
 
 # Directory structure helpers
