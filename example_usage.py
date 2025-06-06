@@ -24,7 +24,11 @@ async def test_svg_generation():
             # "color_palette": "vibrant",
             "size": "1024x1024",
             "num_variants": 3,
-            "vector_quality": "medium"
+            "vector_quality": "medium",
+            "preprocess": True,
+            "preprocess_colors": 10,
+            "preprocess_window": 5,
+            "preprocess_passes": 3
         },
         # {
         #     "description": "elegant heart icon for a wellness app, simple and clean",

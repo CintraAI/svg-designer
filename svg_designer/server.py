@@ -14,6 +14,8 @@ from fastmcp import FastMCP
 from pydantic import BaseModel, Field
 import openai
 import vtracer
+import cv2
+import numpy as np
 
 mcp = FastMCP("SVG Designer")
 
@@ -24,6 +26,68 @@ class SVGGenerationRequest(BaseModel):
     size: str = Field(default="1024x1024", description="Image size for generation (1024x1024, 512x512, 256x256)")
     num_variants: int = Field(default=1, description="Number of image variants to generate (1-3)")
     vector_quality: str = Field(default="high", description="Vectorization quality: high, medium, fast")
+    preprocess: bool = Field(default=True, description="Apply noise reduction preprocessing before vectorization")
+    preprocess_colors: int = Field(default=10, description="Number of colors for k-means preprocessing (4-20)")
+    preprocess_window: int = Field(default=5, description="Window size for majority filter (3, 5, 7)")
+    preprocess_passes: int = Field(default=2, description="Number of majority filter passes (1-4)")
+
+class ImagePreprocessor:
+    """Preprocessor to reduce noise and improve vectorization quality"""
+    
+    @staticmethod
+    def majority_filter(labels: np.ndarray, k: int, window: int) -> np.ndarray:
+        """Return new labels after majority vote in window×window neighbourhood."""
+        h, w = labels.shape
+        win = window
+        # pre-allocate array to hold summed counts for each class
+        counts = np.zeros((k, h, w), dtype=np.float32)
+        for c in range(k):
+            mask = (labels == c).astype(np.float32)
+            counts[c] = cv2.boxFilter(mask, ddepth=-1, ksize=(win, win), normalize=False, borderType=cv2.BORDER_REPLICATE)
+        # argmax along class axis
+        new_labels = np.argmax(counts, axis=0).astype(np.int32)
+        return new_labels
+
+    @staticmethod
+    def majority_colour(img_bgr: np.ndarray, k: int = 10, window: int = 5, passes: int = 2) -> tuple[np.ndarray, np.ndarray]:
+        """Apply k-means color reduction followed by majority filtering to reduce noise"""
+        h, w = img_bgr.shape[:2]
+        # k-means palette
+        data = img_bgr.reshape(-1, 3).astype(np.float32)
+        crit = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 50, 0.2)
+        _, labels, centers = cv2.kmeans(data, k, None, crit, 3, cv2.KMEANS_PP_CENTERS)
+        labels = labels.reshape(h, w)
+        centers = centers.astype(np.uint8)
+        # majority filter passes
+        for _ in range(passes):
+            labels = ImagePreprocessor.majority_filter(labels, k, window)
+        # rebuild image
+        out = centers[labels]
+        return out, centers
+    
+    @staticmethod
+    def preprocess_image(image_data: bytes, k: int = 10, window: int = 5, passes: int = 2) -> bytes:
+        """Preprocess image to reduce noise before vectorization"""
+        try:
+            # Decode image
+            nparr = np.frombuffer(image_data, np.uint8)
+            img_bgr = cv2.imdecode(nparr, cv2.IMREAD_COLOR)
+            
+            if img_bgr is None:
+                raise Exception("Failed to decode image")
+            
+            # Apply majority color filtering
+            clean_bgr, _ = ImagePreprocessor.majority_colour(img_bgr, k=k, window=window, passes=passes)
+            
+            # Encode back to PNG
+            success, encoded_img = cv2.imencode('.png', clean_bgr)
+            if not success:
+                raise Exception("Failed to encode processed image")
+                
+            return encoded_img.tobytes()
+            
+        except Exception as e:
+            raise Exception(f"Image preprocessing failed: {str(e)}")
 
 class SVGCleaner:
     """Utility class to clean SVG artifacts and improve quality"""
@@ -173,7 +237,16 @@ class SVGGenerator:
             for i, image_data in enumerate(images):
                 try:
                     image_prefix = f"variant_{i + 1}"
-                    svg_content = await self._convert_to_svg(image_data, request.vector_quality, save_images=True, image_prefix=image_prefix)
+                    svg_content = await self._convert_to_svg(
+                        image_data, 
+                        request.vector_quality, 
+                        save_images=True, 
+                        image_prefix=image_prefix,
+                        preprocess=request.preprocess,
+                        preprocess_colors=request.preprocess_colors,
+                        preprocess_window=request.preprocess_window,
+                        preprocess_passes=request.preprocess_passes
+                    )
                     svg_results.append({
                         'variant': i + 1,
                         'svg': svg_content,
@@ -269,7 +342,7 @@ class SVGGenerator:
         except Exception as e:
             raise Exception(f"Failed to generate images: {str(e)}")
     
-    async def _convert_to_svg(self, image_data: str, quality: str, save_images: bool = False, image_prefix: str = "generated") -> str:
+    async def _convert_to_svg(self, image_data: str, quality: str, save_images: bool = False, image_prefix: str = "generated", preprocess: bool = True, preprocess_colors: int = 10, preprocess_window: int = 5, preprocess_passes: int = 2) -> str:
         """Convert base64 image to SVG using VTracer"""
         
         # Create temporary files
@@ -282,16 +355,56 @@ class SVGGenerator:
                 header, encoded = image_data.split(',', 1)
                 image_bytes = base64.b64decode(encoded)
                 
-                # Save input image
-                async with aiofiles.open(input_path, 'wb') as f:
-                    await f.write(image_bytes)
-                
-                # Save original image for viewing if requested
-                if save_images:
-                    original_save_path = f"{image_prefix}_original.png"
-                    async with aiofiles.open(original_save_path, 'wb') as f:
+                # Apply preprocessing if enabled
+                if preprocess:
+                    print(f"   🔧 Preprocessing image (k={preprocess_colors}, window={preprocess_window}, passes={preprocess_passes})")
+                    try:
+                        processed_bytes = ImagePreprocessor.preprocess_image(
+                            image_bytes, 
+                            k=preprocess_colors, 
+                            window=preprocess_window, 
+                            passes=preprocess_passes
+                        )
+                        print(f"   ✅ Preprocessing completed")
+                        
+                        # Save processed image for vectorization
+                        async with aiofiles.open(input_path, 'wb') as f:
+                            await f.write(processed_bytes)
+                        
+                        # Save both original and processed images for comparison if requested
+                        if save_images:
+                            original_save_path = f"{image_prefix}_original.png"
+                            async with aiofiles.open(original_save_path, 'wb') as f:
+                                await f.write(image_bytes)
+                            print(f"   📸 Saved original image: {original_save_path}")
+                            
+                            processed_save_path = f"{image_prefix}_processed.png"
+                            async with aiofiles.open(processed_save_path, 'wb') as f:
+                                await f.write(processed_bytes)
+                            print(f"   🔧 Saved processed image: {processed_save_path}")
+                    
+                    except Exception as e:
+                        print(f"   ⚠️  Preprocessing failed ({str(e)}), using original image")
+                        # Fall back to original image
+                        async with aiofiles.open(input_path, 'wb') as f:
+                            await f.write(image_bytes)
+                        
+                        if save_images:
+                            original_save_path = f"{image_prefix}_original.png"
+                            async with aiofiles.open(original_save_path, 'wb') as f:
+                                await f.write(image_bytes)
+                            print(f"   📸 Saved original image: {original_save_path}")
+                else:
+                    # Save input image without preprocessing
+                    async with aiofiles.open(input_path, 'wb') as f:
                         await f.write(image_bytes)
-                    print(f"   📸 Saved original image: {original_save_path}")
+                    
+                    # Save original image for viewing if requested
+                    if save_images:
+                        original_save_path = f"{image_prefix}_original.png"
+                        async with aiofiles.open(original_save_path, 'wb') as f:
+                            await f.write(image_bytes)
+                        print(f"   📸 Saved original image: {original_save_path}")
                 
                 # Convert to SVG using VTracer
                 await self._vectorize_with_vtracer(input_path, output_path, quality)
@@ -374,7 +487,11 @@ async def generate_svg_from_description(
     color_palette: Optional[str] = None, 
     size: str = "1024x1024",
     num_variants: int = 1,
-    vector_quality: str = "high"
+    vector_quality: str = "high",
+    preprocess: bool = True,
+    preprocess_colors: int = 10,
+    preprocess_window: int = 5,
+    preprocess_passes: int = 2
 ) -> Dict[str, Any]:
     """Generate professional SVG logos/icons from natural language descriptions using AI image generation + vectorization.
     
@@ -385,6 +502,10 @@ async def generate_svg_from_description(
         size: Image size for generation (1024x1024, 512x512, 256x256)
         num_variants: Number of variants to generate (1-3)
         vector_quality: Vectorization quality (high, medium, fast)
+        preprocess: Apply noise reduction preprocessing before vectorization
+        preprocess_colors: Number of colors for k-means preprocessing (4-20)
+        preprocess_window: Window size for majority filter (3, 5, 7)
+        preprocess_passes: Number of majority filter passes (1-4)
     
     Returns:
         Dictionary with success status, SVG variants, and metadata
@@ -403,7 +524,11 @@ async def generate_svg_from_description(
         color_palette=color_palette,
         size=size,
         num_variants=max(1, min(num_variants, 3)),
-        vector_quality=vector_quality
+        vector_quality=vector_quality,
+        preprocess=preprocess,
+        preprocess_colors=max(4, min(preprocess_colors, 20)),
+        preprocess_window=preprocess_window if preprocess_window in [3, 5, 7] else 5,
+        preprocess_passes=max(1, min(preprocess_passes, 4))
     )
     
     return await svg_generator.generate_svg(request)
@@ -411,20 +536,37 @@ async def generate_svg_from_description(
 @mcp.tool()
 async def convert_image_to_svg(
     image_base64: str,
-    quality: str = "high"
+    quality: str = "high",
+    preprocess: bool = True,
+    preprocess_colors: int = 10,
+    preprocess_window: int = 5,
+    preprocess_passes: int = 2
 ) -> Dict[str, Any]:
     """Convert a base64-encoded PNG/JPEG image directly to SVG using vectorization.
     
     Args:
         image_base64: Base64-encoded image data (with data:image prefix)
         quality: Vectorization quality (high, medium, fast)
+        preprocess: Apply noise reduction preprocessing before vectorization
+        preprocess_colors: Number of colors for k-means preprocessing (4-20)
+        preprocess_window: Window size for majority filter (3, 5, 7)
+        preprocess_passes: Number of majority filter passes (1-4)
     
     Returns:
         Dictionary with success status and SVG content
     """
     
     try:
-        svg_content = await svg_generator._convert_to_svg(image_base64, quality, save_images=True, image_prefix="converted")
+        svg_content = await svg_generator._convert_to_svg(
+            image_base64, 
+            quality, 
+            save_images=True, 
+            image_prefix="converted",
+            preprocess=preprocess,
+            preprocess_colors=preprocess_colors,
+            preprocess_window=preprocess_window,
+            preprocess_passes=preprocess_passes
+        )
         return {
             'success': True,
             'svg': svg_content,
