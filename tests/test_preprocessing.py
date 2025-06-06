@@ -7,7 +7,7 @@ Tests the ImagePreprocessor class with k-means and majority filtering
 import asyncio
 import base64
 from pathlib import Path
-from svg_designer.preprocessing import ImagePreprocessor
+from src.preprocessing import ImagePreprocessor
 from test_utils import setup_test_session, create_standard_test_structure, get_output_manager
 
 async def test_preprocessing():

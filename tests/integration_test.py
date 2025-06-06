@@ -12,10 +12,10 @@ import base64
 from pathlib import Path
 from typing import Dict, List, Any
 
-from svg_designer.svg_generator import SVGGenerator
-from svg_designer.models import SVGGenerationRequest
-from svg_designer.svg_cleaner import SVGCleaner
-from svg_designer.preprocessing import ImagePreprocessor
+from src.svg_generator import SVGGenerator
+from src.models import SVGGenerationRequest
+from src.svg_cleaner import SVGCleaner
+from src.preprocessing import ImagePreprocessor
 from test_utils import setup_test_session, create_standard_test_structure, get_output_manager
 
 

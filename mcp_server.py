@@ -9,9 +9,9 @@ from typing import Dict, List, Optional, Any
 
 from fastmcp import FastMCP
 
-from .models import SVGGenerationRequest
-from .svg_generator import SVGGenerator
-from .svg_cleaner import SVGCleaner
+from .src.models import SVGGenerationRequest
+from .src.svg_generator import SVGGenerator
+from .src.svg_cleaner import SVGCleaner
 
 mcp = FastMCP("SVG Designer")
 

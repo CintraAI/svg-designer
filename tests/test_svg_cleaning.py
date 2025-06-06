@@ -4,7 +4,7 @@ Test SVG cleaning and artifact removal functionality
 Tests the SVGCleaner class with various problematic SVG inputs
 """
 
-from svg_designer.svg_cleaner import SVGCleaner
+from src.svg_cleaner import SVGCleaner
 from test_utils import setup_test_session, create_standard_test_structure, get_output_manager
 
 def test_svg_cleaning():

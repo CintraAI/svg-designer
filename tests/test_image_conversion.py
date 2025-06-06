@@ -7,7 +7,7 @@ Tests the vectorization pipeline without AI generation
 import asyncio
 import base64
 from pathlib import Path
-from svg_designer.svg_generator import SVGGenerator
+from src.svg_generator import SVGGenerator
 from test_utils import setup_test_session, create_standard_test_structure, get_output_manager
 
 async def test_image_conversion():

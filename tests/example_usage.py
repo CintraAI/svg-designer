@@ -6,9 +6,9 @@ Simple demonstration of how to use the SVG Designer components
 
 import asyncio
 import os
-from svg_designer.svg_generator import SVGGenerator
-from svg_designer.models import SVGGenerationRequest
-from svg_designer.svg_cleaner import SVGCleaner
+from src.svg_generator import SVGGenerator
+from src.models import SVGGenerationRequest
+from src.svg_cleaner import SVGCleaner
 from test_utils import setup_test_session, create_standard_test_structure, get_output_manager
 
 async def example_basic_generation():
