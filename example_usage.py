@@ -20,10 +20,10 @@ async def test_svg_generation():
     test_cases = [
         {
             "description": "a pelican riding a bicycle",
-            "style": "minimalist",
-            "color_palette": "vibrant",
+            # "style": "minimalist",
+            # "color_palette": "vibrant",
             "size": "1024x1024",
-            "num_variants": 1,
+            "num_variants": 3,
             "vector_quality": "medium"
         },
         # {
@@ -67,7 +67,9 @@ async def test_svg_generation():
     
     for i, test_case in enumerate(test_cases, 1):
         print(f"📝 Test Case {i}: {test_case['description']}")
-        print(f"   Style: {test_case['style']} | Colors: {test_case['color_palette']}")
+        style = test_case.get('style', 'default')
+        color_palette = test_case.get('color_palette', 'default')
+        print(f"   Style: {style} | Colors: {color_palette}")
         print(f"   Quality: {test_case['vector_quality']} | Size: {test_case['size']}")
         
         try:
@@ -81,7 +83,8 @@ async def test_svg_generation():
             if result['success']:
                 # Save each variant
                 for variant in result['variants']:
-                    filename = f"ai_generated_{i}_{test_case['style']}_v{variant['variant']}.svg"
+                    style_str = f"_{test_case.get('style', 'default')}" if test_case.get('style') else ''
+                    filename = f"ai_generated_{i}{style_str}_v{variant['variant']}.svg"
                     
                     with open(filename, 'w') as f:
                         f.write(variant['svg'])

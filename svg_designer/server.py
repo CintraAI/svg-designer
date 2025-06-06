@@ -19,8 +19,8 @@ mcp = FastMCP("SVG Designer")
 
 class SVGGenerationRequest(BaseModel):
     description: str = Field(..., description="Natural language description of the desired logo/icon")
-    style: str = Field(default="modern", description="Style preference: modern, classic, minimalist, tech, creative, abstract")
-    color_palette: str = Field(default="vibrant", description="Color preference: vibrant, monochrome, pastel, bold, neutral")
+    style: Optional[str] = Field(default=None, description="Style preference: modern, classic, minimalist, tech, creative, abstract")
+    color_palette: Optional[str] = Field(default=None, description="Color preference: vibrant, monochrome, pastel, bold, neutral")
     size: str = Field(default="1024x1024", description="Image size for generation (1024x1024, 512x512, 256x256)")
     num_variants: int = Field(default=1, description="Number of image variants to generate (1-3)")
     vector_quality: str = Field(default="high", description="Vectorization quality: high, medium, fast")
@@ -200,7 +200,7 @@ class SVGGenerator:
                 'variants': []
             }
     
-    def _create_system_prompt(self, style: str, color_palette: str) -> str:
+    def _create_system_prompt(self, style: Optional[str], color_palette: Optional[str]) -> str:
         """Create optimized system prompt for vector-friendly image generation"""
         
         base_prompt = """Create an extremely simple, vector-friendly illustration with the following characteristics:
@@ -233,10 +233,15 @@ class SVGGenerator:
             "neutral": "Use earth tones and neutral colors"
         }
         
-        style_addition = style_prompts.get(style, style_prompts["modern"])
-        color_addition = color_prompts.get(color_palette, color_prompts["vibrant"])
+        prompt_parts = [base_prompt]
         
-        return f"{base_prompt}\n- {style_addition}\n- {color_addition}\n\nFor this specific request:"
+        if style and style in style_prompts:
+            prompt_parts.append(f"- {style_prompts[style]}")
+            
+        if color_palette and color_palette in color_prompts:
+            prompt_parts.append(f"- {color_prompts[color_palette]}")
+        
+        return "\n".join(prompt_parts) + "\n\nFor this specific request:"
     
     async def _generate_images(self, prompt: str, request: SVGGenerationRequest) -> List[str]:
         """Generate images using OpenAI API"""
@@ -246,7 +251,7 @@ class SVGGenerator:
                 self.client.images.generate,
                 model='gpt-image-1',
                 prompt=prompt,
-                n=min(request.num_variants, 1),
+                n=min(request.num_variants, 3),  # Request all variants at once, up to 3
                 size=request.size,
             )
             
@@ -258,25 +263,6 @@ class SVGGenerator:
                 if not img.b64_json:
                     continue
                 images.append(f"data:image/png;base64,{img.b64_json}")
-            
-            # If user requested more variants and we only got 1, generate additional ones
-            if request.num_variants > 1 and len(images) == 1:
-                for i in range(1, min(request.num_variants, 3)):
-                    try:
-                        # Add slight variation to prompt
-                        varied_prompt = f"{prompt} (variant {i + 1})"
-                        additional_response = await asyncio.to_thread(
-                            self.client.images.generate,
-                            model='gpt-image-1',
-                            prompt=varied_prompt,
-                            n=1,
-                            size=request.size,
-                           
-                        )
-                        if additional_response.data and additional_response.data[0].b64_json:
-                            images.append(f"data:image/png;base64,{additional_response.data[0].b64_json}")
-                    except:
-                        continue
             
             return images
             
@@ -384,8 +370,8 @@ svg_generator = SVGGenerator()
 @mcp.tool()
 async def generate_svg_from_description(
     description: str,
-    style: str = "modern",
-    color_palette: str = "vibrant", 
+    style: Optional[str] = None,
+    color_palette: Optional[str] = None, 
     size: str = "1024x1024",
     num_variants: int = 1,
     vector_quality: str = "high"
@@ -394,8 +380,8 @@ async def generate_svg_from_description(
     
     Args:
         description: Natural language description of the desired logo/icon
-        style: Style preference (modern, classic, minimalist, tech, creative, abstract)
-        color_palette: Color preference (vibrant, monochrome, pastel, bold, neutral)
+        style: Optional style preference (modern, classic, minimalist, tech, creative, abstract)
+        color_palette: Optional color preference (vibrant, monochrome, pastel, bold, neutral)
         size: Image size for generation (1024x1024, 512x512, 256x256)
         num_variants: Number of variants to generate (1-3)
         vector_quality: Vectorization quality (high, medium, fast)
