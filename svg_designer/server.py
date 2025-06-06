@@ -1,412 +1,501 @@
 #!/usr/bin/env python3
 import asyncio
-from typing import Dict, List, Optional, Any
-from fastmcp import FastMCP
-from pydantic import BaseModel, Field
-import xml.etree.ElementTree as ET
+import os
+import tempfile
+import subprocess
 import re
 import math
+import base64
+from typing import Dict, List, Optional, Any
+from pathlib import Path
+import aiofiles
+
+from fastmcp import FastMCP
+from pydantic import BaseModel, Field
+import openai
+import vtracer
 
 mcp = FastMCP("SVG Designer")
 
 class SVGGenerationRequest(BaseModel):
     description: str = Field(..., description="Natural language description of the desired logo/icon")
-    style: str = Field(default="modern", description="Style preset: modern, classic, minimalist, tech, creative")
-    primary_color: str = Field(default="#3B82F6", description="Primary color (hex format)")
-    secondary_color: Optional[str] = Field(default=None, description="Secondary color (hex format)")
-    background_color: str = Field(default="transparent", description="Background color or 'transparent'")
-    size: int = Field(default=200, description="SVG size in pixels (width and height)")
-    include_text: bool = Field(default=False, description="Whether to include text in the design")
-    text_content: Optional[str] = Field(default=None, description="Text to include if include_text is True")
+    style: str = Field(default="modern", description="Style preference: modern, classic, minimalist, tech, creative, abstract")
+    color_palette: str = Field(default="vibrant", description="Color preference: vibrant, monochrome, pastel, bold, neutral")
+    size: str = Field(default="1024x1024", description="Image size for generation (1024x1024, 512x512, 256x256)")
+    num_variants: int = Field(default=1, description="Number of image variants to generate (1-3)")
+    vector_quality: str = Field(default="high", description="Vectorization quality: high, medium, fast")
 
-class SVGPreset:
+class SVGCleaner:
+    """Utility class to clean SVG artifacts and improve quality"""
+    
     @staticmethod
-    def get_style_config(style: str) -> Dict[str, Any]:
-        styles = {
-            "modern": {
-                "stroke_width": 2,
-                "corner_radius": 8,
-                "font_family": "Arial, sans-serif",
-                "font_weight": "600",
-                "use_gradients": True,
-                "shadow": True
-            },
-            "classic": {
-                "stroke_width": 1.5,
-                "corner_radius": 2,
-                "font_family": "Times, serif",
-                "font_weight": "400",
-                "use_gradients": False,
-                "shadow": False
-            },
-            "minimalist": {
-                "stroke_width": 1,
-                "corner_radius": 0,
-                "font_family": "Helvetica, sans-serif",
-                "font_weight": "300",
-                "use_gradients": False,
-                "shadow": False
-            },
-            "tech": {
-                "stroke_width": 2,
-                "corner_radius": 4,
-                "font_family": "Courier, monospace",
-                "font_weight": "500",
-                "use_gradients": True,
-                "shadow": True
-            },
-            "creative": {
-                "stroke_width": 3,
-                "corner_radius": 12,
-                "font_family": "Comic Sans MS, cursive",
-                "font_weight": "bold",
-                "use_gradients": True,
-                "shadow": True
-            }
-        }
-        return styles.get(style, styles["modern"])
-
-class SVGGenerator:
-    def __init__(self):
-        self.shape_templates = {
-            "circle": self._create_circle,
-            "square": self._create_square,
-            "triangle": self._create_triangle,
-            "diamond": self._create_diamond,
-            "star": self._create_star,
-            "hexagon": self._create_hexagon,
-            "heart": self._create_heart,
-            "arrow": self._create_arrow
-        }
+    def clean_svg_artifacts(svg_content: str) -> str:
+        """Remove unwanted artifacts from vectorized SVG"""
+        cleaned_svg = svg_content
         
-    def generate_svg(self, request: SVGGenerationRequest) -> str:
-        style_config = SVGPreset.get_style_config(request.style)
+        # Remove elements with problematic colors (likely artifacts)
+        unwanted_color_patterns = [
+            # White/light colored elements that are likely background artifacts
+            r'<(path|rect|polygon|circle|ellipse)[^>]*fill\s*=\s*["\']?\s*(#ffffff|white|#fff)\s*["\']?[^>]*>',
+            r'<(path|rect|polygon|circle|ellipse)[^>]*stroke\s*=\s*["\']?\s*(#ffffff|white|#fff)\s*["\']?[^>]*>',
+            # Very light gray artifacts
+            r'<(path|rect|polygon|circle|ellipse)[^>]*fill\s*=\s*["\']?\s*#[c-f][c-f][c-f][c-f][c-f][c-f]\s*["\']?[^>]*>',
+            r'<(path|rect|polygon|circle|ellipse)[^>]*stroke\s*=\s*["\']?\s*#[c-f][c-f][c-f][c-f][c-f][c-f]\s*["\']?[^>]*>',
+        ]
         
-        # Parse description to determine shape and elements
-        shape_type = self._detect_shape(request.description)
-        elements = self._parse_elements(request.description)
+        for pattern in unwanted_color_patterns:
+            cleaned_svg = re.sub(pattern, '', cleaned_svg, flags=re.IGNORECASE)
         
-        # Create SVG structure
-        svg_elements = []
+        # Remove gray artifacts based on RGB similarity
+        gray_pattern = r'<(path|rect|polygon|circle|ellipse)[^>]*(?:fill|stroke)\s*=\s*["\']?\s*#([0-9a-f]{6})\s*["\']?[^>]*>'
         
-        # Add background if not transparent
-        if request.background_color != "transparent":
-            svg_elements.append(f'<rect width="100%" height="100%" fill="{request.background_color}"/>')
+        def is_light_gray(match):
+            element, color = match.groups()
+            try:
+                r = int(color[0:2], 16)
+                g = int(color[2:4], 16) 
+                b = int(color[4:6], 16)
+                
+                # Check if it's grayish (RGB values are similar)
+                is_gray = abs(r - g) <= 10 and abs(g - b) <= 10 and abs(r - b) <= 10
+                # Check if it's light (high RGB values)
+                is_light = r > 180 and g > 180 and b > 180
+                
+                return is_gray and is_light
+            except:
+                return False
         
-        # Add gradient definitions if needed
-        if style_config["use_gradients"]:
-            svg_elements.append(self._create_gradient_defs(request.primary_color, request.secondary_color))
+        cleaned_svg = re.sub(gray_pattern, lambda m: '' if is_light_gray(m) else m.group(0), cleaned_svg, flags=re.IGNORECASE)
         
-        # Create main shape
-        main_shape = self._create_main_shape(shape_type, request, style_config, elements)
-        svg_elements.append(main_shape)
+        # Remove edge elements (likely artifacts at image borders)
+        edge_patterns = [
+            r'<(path|rect|polygon|circle|ellipse)[^>]*(?:x|cx)\s*=\s*["\']?0(?:\.0+)?["\']?[^>]*>',
+            r'<(path|rect|polygon|circle|ellipse)[^>]*(?:y|cy)\s*=\s*["\']?0(?:\.0+)?["\']?[^>]*>',
+        ]
         
-        # Add text if requested
-        if request.include_text and request.text_content:
-            text_element = self._create_text_element(request.text_content, request, style_config)
-            svg_elements.append(text_element)
+        for pattern in edge_patterns:
+            cleaned_svg = re.sub(pattern, '', cleaned_svg, flags=re.IGNORECASE)
         
-        # Combine into final SVG
-        svg_content = f'''<svg width="{request.size}" height="{request.size}" viewBox="0 0 {request.size} {request.size}" xmlns="http://www.w3.org/2000/svg">
-{chr(10).join(svg_elements)}
-</svg>'''
+        # Remove paths with minimal data (likely artifacts)
+        cleaned_svg = re.sub(r'<path[^>]*d\s*=\s*["\'][MmLlHhVvCcSsQqTtAaZz\s,.-]{0,10}["\'][^>]*>', '', cleaned_svg, flags=re.IGNORECASE)
+        
+        # Remove small elements that are likely artifacts
+        cleaned_svg = SVGCleaner._remove_small_elements(cleaned_svg)
+        
+        # Clean up whitespace
+        cleaned_svg = re.sub(r'\s+', ' ', cleaned_svg)
+        cleaned_svg = re.sub(r'>\s+<', '><', cleaned_svg)
+        
+        return cleaned_svg
+    
+    @staticmethod
+    def _remove_small_elements(svg_content: str) -> str:
+        """Remove small elements that are likely artifacts"""
+        
+        # Remove small rectangles
+        def filter_rect(match):
+            attrs = match.group(1)
+            width_match = re.search(r'width\s*=\s*["\']?([\d.]+)', attrs, re.IGNORECASE)
+            height_match = re.search(r'height\s*=\s*["\']?([\d.]+)', attrs, re.IGNORECASE)
+            
+            if width_match and height_match:
+                width = float(width_match.group(1))
+                height = float(height_match.group(1))
+                if width * height < 100:  # Remove small rects
+                    return ''
+            return match.group(0)
+        
+        svg_content = re.sub(r'<rect([^>]*)>', filter_rect, svg_content, flags=re.IGNORECASE)
+        
+        # Remove small circles
+        def filter_circle(match):
+            attrs = match.group(1)
+            r_match = re.search(r'r\s*=\s*["\']?([\d.]+)', attrs, re.IGNORECASE)
+            
+            if r_match:
+                r = float(r_match.group(1))
+                if math.pi * r * r < 100:  # Remove small circles
+                    return ''
+            return match.group(0)
+        
+        svg_content = re.sub(r'<circle([^>]*)>', filter_circle, svg_content, flags=re.IGNORECASE)
+        
+        # Remove small ellipses
+        def filter_ellipse(match):
+            attrs = match.group(1)
+            rx_match = re.search(r'rx\s*=\s*["\']?([\d.]+)', attrs, re.IGNORECASE)
+            ry_match = re.search(r'ry\s*=\s*["\']?([\d.]+)', attrs, re.IGNORECASE)
+            
+            if rx_match and ry_match:
+                rx = float(rx_match.group(1))
+                ry = float(ry_match.group(1))
+                if math.pi * rx * ry < 100:  # Remove small ellipses
+                    return ''
+            return match.group(0)
+        
+        svg_content = re.sub(r'<ellipse([^>]*)>', filter_ellipse, svg_content, flags=re.IGNORECASE)
+        
+        # Remove short paths (likely artifacts)
+        def filter_path(match):
+            attrs = match.group(1)
+            d_match = re.search(r'd\s*=\s*["\']([^"\']*)["\']', attrs, re.IGNORECASE)
+            
+            if d_match:
+                d = d_match.group(1)
+                if len(d) < 100:  # Remove paths with short d attribute
+                    return ''
+            return match.group(0)
+        
+        svg_content = re.sub(r'<path([^>]*)>', filter_path, svg_content, flags=re.IGNORECASE)
         
         return svg_content
+
+class SVGGenerator:
+    """Main SVG generation class using OpenAI + VTracer pipeline"""
     
-    def _detect_shape(self, description: str) -> str:
-        description_lower = description.lower()
-        
-        shape_keywords = {
-            "circle": ["circle", "round", "circular", "ball", "orb"],
-            "square": ["square", "box", "cube", "rectangular"],
-            "triangle": ["triangle", "arrow", "peak", "mountain"],
-            "diamond": ["diamond", "rhombus", "gem"],
-            "star": ["star", "asterisk", "sparkle"],
-            "hexagon": ["hexagon", "hex", "honeycomb"],
-            "heart": ["heart", "love", "romantic"],
-            "arrow": ["arrow", "pointer", "direction"]
-        }
-        
-        for shape, keywords in shape_keywords.items():
-            if any(keyword in description_lower for keyword in keywords):
-                return shape
-        
-        return "circle"  # Default
+    def __init__(self):
+        self.client = openai.OpenAI(api_key=os.getenv('OPENAI_API_KEY'))
+        self.cleaner = SVGCleaner()
     
-    def _parse_elements(self, description: str) -> List[str]:
-        elements = []
-        description_lower = description.lower()
+    async def generate_svg(self, request: SVGGenerationRequest) -> Dict[str, Any]:
+        """Generate SVG from text description using LLM + vectorization pipeline"""
         
-        element_keywords = {
-            "tech": ["tech", "technology", "digital", "code", "computer"],
-            "nature": ["tree", "leaf", "flower", "plant", "nature"],
-            "business": ["business", "corporate", "professional", "office"],
-            "creative": ["creative", "art", "design", "colorful"],
-            "minimal": ["minimal", "simple", "clean", "basic"]
-        }
-        
-        for element, keywords in element_keywords.items():
-            if any(keyword in description_lower for keyword in keywords):
-                elements.append(element)
-        
-        return elements if elements else ["basic"]
-    
-    def _create_main_shape(self, shape_type: str, request: SVGGenerationRequest, style_config: Dict, elements: List[str]) -> str:
-        if shape_type in self.shape_templates:
-            return self.shape_templates[shape_type](request, style_config, elements)
-        return self._create_circle(request, style_config, elements)
-    
-    def _create_circle(self, request: SVGGenerationRequest, style_config: Dict, elements: List[str]) -> str:
-        center = request.size // 2
-        radius = center - 20
-        
-        fill_color = f"url(#gradient)" if style_config["use_gradients"] else request.primary_color
-        
-        circle = f'<circle cx="{center}" cy="{center}" r="{radius}" fill="{fill_color}" stroke="{request.secondary_color or request.primary_color}" stroke-width="{style_config["stroke_width"]}"/>'
-        
-        if "tech" in elements:
-            # Add tech elements like circuit patterns
-            circuit = self._create_circuit_pattern(center, radius // 2, request.secondary_color or "#ffffff")
-            return circle + circuit
-        
-        return circle
-    
-    def _create_square(self, request: SVGGenerationRequest, style_config: Dict, elements: List[str]) -> str:
-        size = request.size - 40
-        x = y = 20
-        
-        fill_color = f"url(#gradient)" if style_config["use_gradients"] else request.primary_color
-        
-        return f'<rect x="{x}" y="{y}" width="{size}" height="{size}" rx="{style_config["corner_radius"]}" fill="{fill_color}" stroke="{request.secondary_color or request.primary_color}" stroke-width="{style_config["stroke_width"]}"/>'
-    
-    def _create_triangle(self, request: SVGGenerationRequest, style_config: Dict, elements: List[str]) -> str:
-        center = request.size // 2
-        size = request.size - 40
-        
-        points = f"{center},{20} {20},{size} {request.size-20},{size}"
-        fill_color = f"url(#gradient)" if style_config["use_gradients"] else request.primary_color
-        
-        return f'<polygon points="{points}" fill="{fill_color}" stroke="{request.secondary_color or request.primary_color}" stroke-width="{style_config["stroke_width"]}"/>'
-    
-    def _create_diamond(self, request: SVGGenerationRequest, style_config: Dict, elements: List[str]) -> str:
-        center = request.size // 2
-        size = request.size - 40
-        
-        points = f"{center},{20} {request.size-20},{center} {center},{request.size-20} {20},{center}"
-        fill_color = f"url(#gradient)" if style_config["use_gradients"] else request.primary_color
-        
-        return f'<polygon points="{points}" fill="{fill_color}" stroke="{request.secondary_color or request.primary_color}" stroke-width="{style_config["stroke_width"]}"/>'
-    
-    def _create_star(self, request: SVGGenerationRequest, style_config: Dict, elements: List[str]) -> str:
-        center = request.size // 2
-        outer_radius = center - 20
-        inner_radius = outer_radius * 0.4
-        
-        points = []
-        for i in range(10):
-            angle = (i * math.pi) / 5
-            radius = outer_radius if i % 2 == 0 else inner_radius
-            x = center + radius * math.cos(angle - math.pi/2)
-            y = center + radius * math.sin(angle - math.pi/2)
-            points.append(f"{x:.1f},{y:.1f}")
-        
-        fill_color = f"url(#gradient)" if style_config["use_gradients"] else request.primary_color
-        
-        return f'<polygon points="{" ".join(points)}" fill="{fill_color}" stroke="{request.secondary_color or request.primary_color}" stroke-width="{style_config["stroke_width"]}"/>'
-    
-    def _create_hexagon(self, request: SVGGenerationRequest, style_config: Dict, elements: List[str]) -> str:
-        center = request.size // 2
-        radius = center - 20
-        
-        points = []
-        for i in range(6):
-            angle = (i * math.pi) / 3
-            x = center + radius * math.cos(angle)
-            y = center + radius * math.sin(angle)
-            points.append(f"{x:.1f},{y:.1f}")
-        
-        fill_color = f"url(#gradient)" if style_config["use_gradients"] else request.primary_color
-        
-        return f'<polygon points="{" ".join(points)}" fill="{fill_color}" stroke="{request.secondary_color or request.primary_color}" stroke-width="{style_config["stroke_width"]}"/>'
-    
-    def _create_heart(self, request: SVGGenerationRequest, style_config: Dict, elements: List[str]) -> str:
-        center = request.size // 2
-        fill_color = f"url(#gradient)" if style_config["use_gradients"] else request.primary_color
-        
-        # Simplified heart shape using path
-        path = f"M{center},{center-20} C{center-30},{center-40} {center-60},{center-20} {center},{center+10} C{center+60},{center-20} {center+30},{center-40} {center},{center-20} Z"
-        
-        return f'<path d="{path}" fill="{fill_color}" stroke="{request.secondary_color or request.primary_color}" stroke-width="{style_config["stroke_width"]}"/>'
-    
-    def _create_arrow(self, request: SVGGenerationRequest, style_config: Dict, elements: List[str]) -> str:
-        center = request.size // 2
-        fill_color = f"url(#gradient)" if style_config["use_gradients"] else request.primary_color
-        
-        # Arrow pointing right
-        points = f"{40},{center} {center},{40} {center-20},{center-20} {request.size-40},{center-20} {request.size-40},{center+20} {center-20},{center+20} {center},{request.size-40}"
-        
-        return f'<polygon points="{points}" fill="{fill_color}" stroke="{request.secondary_color or request.primary_color}" stroke-width="{style_config["stroke_width"]}"/>'
-    
-    def _create_gradient_defs(self, primary_color: str, secondary_color: Optional[str]) -> str:
-        if not secondary_color:
-            # Create a lighter version of primary color
-            secondary_color = self._lighten_color(primary_color, 0.3)
-        
-        return f'''<defs>
-    <linearGradient id="gradient" x1="0%" y1="0%" x2="100%" y2="100%">
-        <stop offset="0%" style="stop-color:{primary_color};stop-opacity:1" />
-        <stop offset="100%" style="stop-color:{secondary_color};stop-opacity:1" />
-    </linearGradient>
-</defs>'''
-    
-    def _create_text_element(self, text: str, request: SVGGenerationRequest, style_config: Dict) -> str:
-        center = request.size // 2
-        font_size = min(request.size // 8, 24)
-        
-        return f'''<text x="{center}" y="{center + font_size//2}" text-anchor="middle" font-family="{style_config["font_family"]}" font-size="{font_size}" font-weight="{style_config["font_weight"]}" fill="{request.secondary_color or "#ffffff"}">{text}</text>'''
-    
-    def _create_circuit_pattern(self, center: int, radius: int, color: str) -> str:
-        patterns = []
-        
-        # Create simple circuit-like lines
-        for i in range(4):
-            angle = (i * math.pi) / 2
-            x1 = center + (radius * 0.5) * math.cos(angle)
-            y1 = center + (radius * 0.5) * math.sin(angle)
-            x2 = center + radius * math.cos(angle)
-            y2 = center + radius * math.sin(angle)
+        try:
+            # Step 1: Generate optimized prompt for vector-friendly images
+            system_prompt = self._create_system_prompt(request.style, request.color_palette)
+            full_prompt = f"{system_prompt}\n\n{request.description}"
             
-            patterns.append(f'<line x1="{x1:.1f}" y1="{y1:.1f}" x2="{x2:.1f}" y2="{y2:.1f}" stroke="{color}" stroke-width="2"/>')
-            patterns.append(f'<circle cx="{x2:.1f}" cy="{y2:.1f}" r="3" fill="{color}"/>')
-        
-        return "".join(patterns)
+            # Step 2: Generate images using OpenAI
+            images = await self._generate_images(full_prompt, request)
+            
+            # Step 3: Convert best image to SVG
+            svg_results = []
+            for i, image_data in enumerate(images):
+                try:
+                    image_prefix = f"variant_{i + 1}"
+                    svg_content = await self._convert_to_svg(image_data, request.vector_quality, save_images=True, image_prefix=image_prefix)
+                    svg_results.append({
+                        'variant': i + 1,
+                        'svg': svg_content,
+                        'size': len(svg_content)
+                    })
+                except Exception as e:
+                    print(f"Failed to convert variant {i + 1}: {str(e)}")
+                    continue
+            
+            if not svg_results:
+                raise Exception("Failed to convert any images to SVG")
+            
+            return {
+                'success': True,
+                'variants': svg_results,
+                'total_variants': len(svg_results),
+                'prompt_used': full_prompt
+            }
+            
+        except Exception as e:
+            return {
+                'success': False,
+                'error': str(e),
+                'variants': []
+            }
     
-    def _lighten_color(self, hex_color: str, factor: float) -> str:
-        # Remove # if present
-        hex_color = hex_color.lstrip('#')
+    def _create_system_prompt(self, style: str, color_palette: str) -> str:
+        """Create optimized system prompt for vector-friendly image generation"""
         
-        # Convert to RGB
-        r = int(hex_color[0:2], 16)
-        g = int(hex_color[2:4], 16)
-        b = int(hex_color[4:6], 16)
+        base_prompt = """Create an extremely simple, vector-friendly illustration with the following characteristics:
+- Clean, minimalist design with simple shapes and clear lines
+- Limited color palette with solid colors (no gradients or textures)
+- Geometric forms and abstract representations rather than detailed realism
+- Suitable to be translated into scalable vector graphics (SVG) format
+- Maintain visual clarity at different sizes
+- Use negative space effectively
+- Avoid complex details, textures, or photorealistic elements
+- Avoid small elements that are likely to be artifacts in the SVG conversion process
+- Avoid small borders or outlines on elements that might be hard to convert to SVG"""
         
-        # Lighten
-        r = min(255, int(r + (255 - r) * factor))
-        g = min(255, int(g + (255 - g) * factor))
-        b = min(255, int(b + (255 - b) * factor))
+        # Style-specific additions
+        style_prompts = {
+            "modern": "Use contemporary, sleek design elements with clean geometry and bold shapes",
+            "classic": "Use timeless, traditional design elements with balanced proportions",
+            "minimalist": "Use extreme simplicity with maximum white space and minimal elements",
+            "tech": "Use angular, digital-inspired shapes with circuit-like patterns and modern tech aesthetics",
+            "creative": "Use playful, artistic shapes with unique compositions and creative arrangements",
+            "abstract": "Use non-representational geometric forms and artistic abstract compositions"
+        }
         
-        return f"#{r:02x}{g:02x}{b:02x}"
+        # Color palette additions
+        color_prompts = {
+            "vibrant": "Use bright, saturated colors that pop",
+            "monochrome": "Use only black, white, and shades of gray",
+            "pastel": "Use soft, muted pastel colors",
+            "bold": "Use high-contrast, strong colors",
+            "neutral": "Use earth tones and neutral colors"
+        }
+        
+        style_addition = style_prompts.get(style, style_prompts["modern"])
+        color_addition = color_prompts.get(color_palette, color_prompts["vibrant"])
+        
+        return f"{base_prompt}\n- {style_addition}\n- {color_addition}\n\nFor this specific request:"
+    
+    async def _generate_images(self, prompt: str, request: SVGGenerationRequest) -> List[str]:
+        """Generate images using OpenAI API"""
+        
+        try:
+            response = await asyncio.to_thread(
+                self.client.images.generate,
+                model='gpt-image-1',
+                prompt=prompt,
+                n=min(request.num_variants, 1),
+                size=request.size,
+            )
+            
+            if not response.data:
+                raise Exception('No image data was generated')
+            
+            images = []
+            for img in response.data:
+                if not img.b64_json:
+                    continue
+                images.append(f"data:image/png;base64,{img.b64_json}")
+            
+            # If user requested more variants and we only got 1, generate additional ones
+            if request.num_variants > 1 and len(images) == 1:
+                for i in range(1, min(request.num_variants, 3)):
+                    try:
+                        # Add slight variation to prompt
+                        varied_prompt = f"{prompt} (variant {i + 1})"
+                        additional_response = await asyncio.to_thread(
+                            self.client.images.generate,
+                            model='gpt-image-1',
+                            prompt=varied_prompt,
+                            n=1,
+                            size=request.size,
+                           
+                        )
+                        if additional_response.data and additional_response.data[0].b64_json:
+                            images.append(f"data:image/png;base64,{additional_response.data[0].b64_json}")
+                    except:
+                        continue
+            
+            return images
+            
+        except Exception as e:
+            raise Exception(f"Failed to generate images: {str(e)}")
+    
+    async def _convert_to_svg(self, image_data: str, quality: str, save_images: bool = False, image_prefix: str = "generated") -> str:
+        """Convert base64 image to SVG using VTracer"""
+        
+        # Create temporary files
+        with tempfile.TemporaryDirectory() as temp_dir:
+            input_path = Path(temp_dir) / "input.png"
+            output_path = Path(temp_dir) / "output.svg"
+            
+            try:
+                # Decode base64 image
+                header, encoded = image_data.split(',', 1)
+                image_bytes = base64.b64decode(encoded)
+                
+                # Save input image
+                async with aiofiles.open(input_path, 'wb') as f:
+                    await f.write(image_bytes)
+                
+                # Save original image for viewing if requested
+                if save_images:
+                    original_save_path = f"{image_prefix}_original.png"
+                    async with aiofiles.open(original_save_path, 'wb') as f:
+                        await f.write(image_bytes)
+                    print(f"   📸 Saved original image: {original_save_path}")
+                
+                # Convert to SVG using VTracer
+                await self._vectorize_with_vtracer(input_path, output_path, quality)
+                
+                # Read and clean SVG
+                async with aiofiles.open(output_path, 'r') as f:
+                    svg_content = await f.read()
+                
+                # Clean artifacts
+                cleaned_svg = self.cleaner.clean_svg_artifacts(svg_content)
+                
+                # Validate SVG
+                if not cleaned_svg.strip() or '<svg' not in cleaned_svg:
+                    raise Exception("Generated invalid SVG content")
+                
+                return cleaned_svg
+                
+            except Exception as e:
+                raise Exception(f"Failed to convert image to SVG: {str(e)}")
+    
+    
+    async def _vectorize_with_vtracer(self, input_path: Path, output_path: Path, quality: str) -> None:
+        """Vectorize image using VTracer"""
+        
+        # Quality presets
+        quality_settings = {
+            "fast": {
+                "filter_speckle": 2,
+                "color_precision": 4,
+                "layer_difference": 32,
+                "corner_threshold": 80,
+                "length_threshold": 8.0,
+                "max_iterations": 5,
+                "splice_threshold": 60,
+                "path_precision": 2
+            },
+            "medium": {
+                "filter_speckle": 4,
+                "color_precision": 6,
+                "layer_difference": 16,
+                "corner_threshold": 60,
+                "length_threshold": 4.0,
+                "max_iterations": 10,
+                "splice_threshold": 45,
+                "path_precision": 3
+            },
+            "high": {
+                "filter_speckle": 6,
+                "color_precision": 8,
+                "layer_difference": 8,
+                "corner_threshold": 40,
+                "length_threshold": 2.0,
+                "max_iterations": 15,
+                "splice_threshold": 30,
+                "path_precision": 4
+            }
+        }
+        
+        settings = quality_settings.get(quality, quality_settings["medium"])
+        
+        def vectorize():
+            vtracer.convert_image_to_svg_py(
+                str(input_path),
+                str(output_path),
+                colormode='color',
+                hierarchical='stacked',
+                mode='spline',
+                **settings
+            )
+        
+        await asyncio.to_thread(vectorize)
 
 # Initialize generator
 svg_generator = SVGGenerator()
 
 @mcp.tool()
-def generate_svg_logo(
+async def generate_svg_from_description(
     description: str,
     style: str = "modern",
-    primary_color: str = "#3B82F6",
-    secondary_color: str = None,
-    background_color: str = "transparent",
-    size: int = 200,
-    include_text: bool = False,
-    text_content: str = None
-) -> str:
-    """Generate an SVG logo or icon from a natural language description.
+    color_palette: str = "vibrant", 
+    size: str = "1024x1024",
+    num_variants: int = 1,
+    vector_quality: str = "high"
+) -> Dict[str, Any]:
+    """Generate professional SVG logos/icons from natural language descriptions using AI image generation + vectorization.
     
     Args:
         description: Natural language description of the desired logo/icon
-        style: Style preset (modern, classic, minimalist, tech, creative)
-        primary_color: Primary color in hex format (default: #3B82F6)
-        secondary_color: Secondary color in hex format (optional)
-        background_color: Background color or 'transparent' (default: transparent)
-        size: SVG size in pixels (default: 200)
-        include_text: Whether to include text in the design (default: False)
-        text_content: Text to include if include_text is True
+        style: Style preference (modern, classic, minimalist, tech, creative, abstract)
+        color_palette: Color preference (vibrant, monochrome, pastel, bold, neutral)
+        size: Image size for generation (1024x1024, 512x512, 256x256)
+        num_variants: Number of variants to generate (1-3)
+        vector_quality: Vectorization quality (high, medium, fast)
     
     Returns:
-        Complete SVG code as a string
+        Dictionary with success status, SVG variants, and metadata
     """
+    
+    if not os.getenv('OPENAI_API_KEY'):
+        return {
+            'success': False,
+            'error': 'OpenAI API key not found. Please set OPENAI_API_KEY environment variable.',
+            'variants': []
+        }
     
     request = SVGGenerationRequest(
         description=description,
         style=style,
-        primary_color=primary_color,
-        secondary_color=secondary_color,
-        background_color=background_color,
+        color_palette=color_palette,
         size=size,
-        include_text=include_text,
-        text_content=text_content
+        num_variants=max(1, min(num_variants, 3)),
+        vector_quality=vector_quality
     )
     
-    try:
-        svg_code = svg_generator.generate_svg(request)
-        
-        # Validate SVG
-        try:
-            ET.fromstring(svg_code)
-        except ET.ParseError as e:
-            return f"Error: Generated invalid SVG - {str(e)}"
-        
-        return svg_code
-        
-    except Exception as e:
-        return f"Error generating SVG: {str(e)}"
+    return await svg_generator.generate_svg(request)
 
 @mcp.tool()
-def list_available_styles() -> Dict[str, Dict[str, Any]]:
-    """List all available style presets with their configurations.
-    
-    Returns:
-        Dictionary of style names and their configuration details
-    """
-    
-    styles = {}
-    style_names = ["modern", "classic", "minimalist", "tech", "creative"]
-    
-    for style in style_names:
-        styles[style] = SVGPreset.get_style_config(style)
-    
-    return styles
-
-@mcp.tool()
-def optimize_svg(svg_code: str) -> str:
-    """Optimize SVG code by removing unnecessary whitespace and formatting.
+async def convert_image_to_svg(
+    image_base64: str,
+    quality: str = "high"
+) -> Dict[str, Any]:
+    """Convert a base64-encoded PNG/JPEG image directly to SVG using vectorization.
     
     Args:
-        svg_code: SVG code to optimize
-        
+        image_base64: Base64-encoded image data (with data:image prefix)
+        quality: Vectorization quality (high, medium, fast)
+    
     Returns:
-        Optimized SVG code
+        Dictionary with success status and SVG content
     """
     
     try:
-        # Parse and reformat
-        root = ET.fromstring(svg_code)
-        
-        # Remove extra whitespace
-        def clean_element(elem):
-            if elem.text:
-                elem.text = elem.text.strip()
-            if elem.tail:
-                elem.tail = elem.tail.strip()
-            for child in elem:
-                clean_element(child)
-        
-        clean_element(root)
-        
-        # Convert back to string
-        optimized = ET.tostring(root, encoding='unicode')
-        
-        # Remove extra newlines and spaces
-        optimized = re.sub(r'\s+', ' ', optimized)
-        optimized = re.sub(r'>\s+<', '><', optimized)
-        
-        return optimized
-        
-    except ET.ParseError as e:
-        return f"Error: Invalid SVG format - {str(e)}"
+        svg_content = await svg_generator._convert_to_svg(image_base64, quality, save_images=True, image_prefix="converted")
+        return {
+            'success': True,
+            'svg': svg_content,
+            'size': len(svg_content)
+        }
     except Exception as e:
-        return f"Error optimizing SVG: {str(e)}"
+        return {
+            'success': False,
+            'error': str(e),
+            'svg': ''
+        }
+
+@mcp.tool()
+def clean_svg_artifacts(svg_content: str) -> Dict[str, Any]:
+    """Clean SVG content by removing common artifacts and optimizing structure.
+    
+    Args:
+        svg_content: SVG content to clean
+    
+    Returns:
+        Dictionary with cleaned SVG and stats
+    """
+    
+    try:
+        original_size = len(svg_content)
+        cleaned = SVGCleaner.clean_svg_artifacts(svg_content)
+        cleaned_size = len(cleaned)
+        
+        return {
+            'success': True,
+            'cleaned_svg': cleaned,
+            'original_size': original_size,
+            'cleaned_size': cleaned_size,
+            'reduction_percent': round((1 - cleaned_size / original_size) * 100, 2) if original_size > 0 else 0
+        }
+    except Exception as e:
+        return {
+            'success': False,
+            'error': str(e),
+            'cleaned_svg': svg_content
+        }
+
+@mcp.tool()
+def list_generation_options() -> Dict[str, List[str]]:
+    """List all available options for SVG generation.
+    
+    Returns:
+        Dictionary of available styles, color palettes, sizes, and quality options
+    """
+    
+    return {
+        'styles': ['modern', 'classic', 'minimalist', 'tech', 'creative', 'abstract'],
+        'color_palettes': ['vibrant', 'monochrome', 'pastel', 'bold', 'neutral'],
+        'sizes': ['1024x1024', '512x512', '256x256'],
+        'vector_qualities': ['high', 'medium', 'fast'],
+        'max_variants': 3
+    }
 
 if __name__ == "__main__":
     mcp.run()

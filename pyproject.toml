@@ -9,9 +9,9 @@ readme = "README.md"
 python = "^3.10"
 fastmcp = "^0.3.0"
 pydantic = "^2.0.0"
-svgwrite = "^1.4.3"
-requests = "^2.32.3"
-beautifulsoup4 = "^4.13.4"
+openai = "^1.0.0"
+vtracer = "^0.6.0"
+aiofiles = "^24.0.0"
 
 
 [tool.poetry.group.dev.dependencies]
