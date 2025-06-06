@@ -1,0 +1,7 @@
+{
+  "name": "svg-designer",
+  "sdk": "python",
+  "dependencies": [],
+  "source": ".",
+  "engineVersion": "v0.13.6"
+}
