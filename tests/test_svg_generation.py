@@ -41,7 +41,8 @@ async def test_svg_generation():
             "preprocess_colors": 10,
             "preprocess_window": 5,
             "preprocess_passes": 3,
-            "test_name": "pelican_bicycle"
+            "test_name": "pelican_bicycle",
+            "api_key": os.getenv('OPENAI_API_KEY') or ""
         },
         {
             "description": "elegant heart icon for a wellness app, simple and clean",
@@ -54,7 +55,8 @@ async def test_svg_generation():
             "preprocess_colors": 8,
             "preprocess_window": 3,
             "preprocess_passes": 2,
-            "test_name": "heart_wellness"
+            "test_name": "heart_wellness",
+            "api_key": os.getenv('OPENAI_API_KEY') or ""
         },
         {
             "description": "creative mountain logo with sun, outdoor adventure brand",
@@ -67,7 +69,8 @@ async def test_svg_generation():
             "preprocess_colors": 12,
             "preprocess_window": 7,
             "preprocess_passes": 2,
-            "test_name": "mountain_adventure"
+            "test_name": "mountain_adventure",
+            "api_key": os.getenv('OPENAI_API_KEY') or ""
         },
         {
             "description": "abstract geometric logo, circles and triangles, corporate identity",
@@ -80,7 +83,8 @@ async def test_svg_generation():
             "preprocess_colors": 6,
             "preprocess_window": 5,
             "preprocess_passes": 1,
-            "test_name": "geometric_corporate"
+            "test_name": "geometric_corporate",
+            "api_key": os.getenv('OPENAI_API_KEY') or ""
         },
         {
             "description": "classic book icon with elegant typography elements",
@@ -90,7 +94,8 @@ async def test_svg_generation():
             "num_variants": 1,
             "vector_quality": "high",
             "preprocess": False,  # Test without preprocessing
-            "test_name": "book_classic"
+            "test_name": "book_classic",
+            "api_key": os.getenv('OPENAI_API_KEY') or ""
         }
     ]
     
