@@ -22,6 +22,11 @@ Transform text descriptions into professional SVG logos and icons instantly. Gen
 - **Performance Monitoring:** Built-in timing and quality metrics
 - **Storage Management:** Automated cleanup utilities for test artifacts
 
+### 🌐 **MCP Server Ready**
+- **Model Context Protocol:** Full MCP server implementation for integration with AI assistants
+- **API Key Security:** Secure API key handling as request parameters
+- **Public Deployment:** No environment variables required for easy deployment
+
 ## 🚀 Quick Start
 
 ### Prerequisites
@@ -41,9 +46,6 @@ poetry install
 
 # Or with pip
 pip install -e .
-
-# Set your OpenAI API key
-export OPENAI_API_KEY='your-api-key-here'
 ```
 
 ### Basic Usage
@@ -57,6 +59,7 @@ async def generate_logo():
     generator = SVGGenerator()
     
     request = SVGGenerationRequest(
+        api_key="your-openai-api-key-here",  # Pass API key as parameter
         description="modern coffee cup logo for a cafe",
         style="minimalist",
         color_palette="monochrome",
@@ -78,20 +81,21 @@ async def generate_logo():
 asyncio.run(generate_logo())
 ```
 
-### Run Examples
+### MCP Server Usage
 
 ```bash
-# Basic examples demonstrating key features
-python tests/example_usage.py
+# Start the MCP server
+poetry run python mcp_server.py
 
-# Comprehensive integration tests
-python tests/integration_test.py
-
-# Individual component tests
-python tests/test_svg_generation.py
-python tests/test_preprocessing.py
-python tests/test_svg_cleaning.py
+# Or run with specific configuration
+poetry run python mcp_server.py --host 0.0.0.0 --port 8000
 ```
+
+The MCP server provides these tools:
+- `generate_svg_from_description`: Generate SVG from text description
+- `convert_image_to_svg`: Convert existing images to SVG
+- `clean_svg_artifacts`: Clean and optimize SVG content
+- `list_generation_options`: Get available options and parameters
 
 ## 📖 How It Works
 

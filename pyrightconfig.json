@@ -1,0 +1,17 @@
+{
+    "venvPath": "/Users/joeshamon/Library/Caches/pypoetry/virtualenvs",
+    "venv": "svg-designer-rQHZjWfL-py3.13",
+    "extraPaths": [
+        "./src"
+    ],
+    "include": [
+        "src",
+        "mcp_server.py",
+        "example_usage.py"
+    ],
+    "exclude": [
+        "tests",
+        "**/node_modules",
+        "**/__pycache__"
+    ]
+} 

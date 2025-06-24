@@ -1,0 +1,11 @@
+{
+    "python.defaultInterpreterPath": "/Users/joeshamon/Library/Caches/pypoetry/virtualenvs/svg-designer-rQHZjWfL-py3.13/bin/python",
+    "python.terminal.activateEnvironment": true,
+    "python.linting.enabled": true,
+    "python.linting.pylintEnabled": false,
+    "python.linting.flake8Enabled": true,
+    "python.formatting.provider": "black",
+    "python.analysis.extraPaths": [
+        "./src"
+    ]
+} 
