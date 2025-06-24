@@ -6,7 +6,7 @@ import asyncio
 import os
 import tempfile
 import base64
-from typing import Dict, List, Optional, Any
+from typing import Dict, List, Optional, Any, cast, Literal
 from pathlib import Path
 import aiofiles
 
@@ -33,7 +33,7 @@ class SVGGenerator:
             self.client = openai.OpenAI(api_key=api_key)
         return self.client
     
-    async def generate_svg(self, request: SVGGenerationRequest) -> Dict[str, Any]:
+    async def generate_svg(self, request: SVGGenerationRequest, output_dir: Optional[Path] = None) -> Dict[str, Any]:
         """Generate SVG from text description using LLM + vectorization pipeline"""
         
         try:
@@ -57,7 +57,8 @@ class SVGGenerator:
                         preprocess=request.preprocess,
                         preprocess_colors=request.preprocess_colors,
                         preprocess_window=request.preprocess_window,
-                        preprocess_passes=request.preprocess_passes
+                        preprocess_passes=request.preprocess_passes,
+                        output_dir=output_dir
                     )
                     svg_results.append({
                         'variant': i + 1,
@@ -133,12 +134,16 @@ class SVGGenerator:
         
         try:
             client = self._get_client(request.api_key)
+            
+            # Cast size to the correct literal type for OpenAI API
+            size_literal = cast(Literal['1024x1024', '1536x1024', '1024x1536', '256x256', '512x512', '1792x1024', '1024x1792'], request.size)
+            
             response = await asyncio.to_thread(
                 client.images.generate,
                 model='gpt-image-1',
                 prompt=prompt,
                 n=min(request.num_variants, 3),  # Request all variants at once, up to 3
-                size=request.size,
+                size=size_literal,
             )
             
             if not response.data:
@@ -155,7 +160,7 @@ class SVGGenerator:
         except Exception as e:
             raise Exception(f"Failed to generate images: {str(e)}")
     
-    async def _convert_to_svg(self, image_data: str, quality: str, save_images: bool = False, image_prefix: str = "generated", preprocess: bool = True, preprocess_colors: int = 10, preprocess_window: int = 5, preprocess_passes: int = 2) -> str:
+    async def _convert_to_svg(self, image_data: str, quality: str, save_images: bool = False, image_prefix: str = "generated", preprocess: bool = True, preprocess_colors: int = 10, preprocess_window: int = 5, preprocess_passes: int = 2, output_dir: Optional[Path] = None) -> str:
         """Convert base64 image to SVG using VTracer"""
         
         # Create temporary files
@@ -185,13 +190,19 @@ class SVGGenerator:
                             await f.write(processed_bytes)
                         
                         # Save both original and processed images for comparison if requested
-                        if save_images:
-                            original_save_path = f"{image_prefix}_original.png"
+                        if save_images and output_dir:
+                            # Create originals and processed subdirectories
+                            originals_dir = output_dir / "01_originals"
+                            processed_dir = output_dir / "02_processed"
+                            originals_dir.mkdir(parents=True, exist_ok=True)
+                            processed_dir.mkdir(parents=True, exist_ok=True)
+                            
+                            original_save_path = originals_dir / f"{image_prefix}_original.png"
                             async with aiofiles.open(original_save_path, 'wb') as f:
                                 await f.write(image_bytes)
                             print(f"   📸 Saved original image: {original_save_path}")
                             
-                            processed_save_path = f"{image_prefix}_processed.png"
+                            processed_save_path = processed_dir / f"{image_prefix}_processed.png"
                             async with aiofiles.open(processed_save_path, 'wb') as f:
                                 await f.write(processed_bytes)
                             print(f"   🔧 Saved processed image: {processed_save_path}")
@@ -202,8 +213,10 @@ class SVGGenerator:
                         async with aiofiles.open(input_path, 'wb') as f:
                             await f.write(image_bytes)
                         
-                        if save_images:
-                            original_save_path = f"{image_prefix}_original.png"
+                        if save_images and output_dir:
+                            originals_dir = output_dir / "01_originals"
+                            originals_dir.mkdir(parents=True, exist_ok=True)
+                            original_save_path = originals_dir / f"{image_prefix}_original.png"
                             async with aiofiles.open(original_save_path, 'wb') as f:
                                 await f.write(image_bytes)
                             print(f"   📸 Saved original image: {original_save_path}")
@@ -213,8 +226,10 @@ class SVGGenerator:
                         await f.write(image_bytes)
                     
                     # Save original image for viewing if requested
-                    if save_images:
-                        original_save_path = f"{image_prefix}_original.png"
+                    if save_images and output_dir:
+                        originals_dir = output_dir / "01_originals"
+                        originals_dir.mkdir(parents=True, exist_ok=True)
+                        original_save_path = originals_dir / f"{image_prefix}_original.png"
                         async with aiofiles.open(original_save_path, 'wb') as f:
                             await f.write(image_bytes)
                         print(f"   📸 Saved original image: {original_save_path}")

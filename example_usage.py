@@ -35,13 +35,14 @@ async def example_basic_generation():
         description="a simple coffee cup icon",
         style="minimalist",
         color_palette="monochrome",
-        size="512x512",
+        size="1024x1024",
         num_variants=1,
         vector_quality="medium",
         preprocess=True,
         preprocess_colors=8,
         preprocess_window=5,
-        preprocess_passes=2
+        preprocess_passes=2,
+        api_key=os.getenv('OPENAI_API_KEY') or ""
     )
     
     print(f"📝 Generating: {request.description}")
@@ -50,7 +51,7 @@ async def example_basic_generation():
     print(f"   Preprocessing: enabled")
     
     # Generate SVG
-    result = await generator.generate_svg(request)
+    result = await generator.generate_svg(request, output_dir=dirs["originals"].parent)
     
     if result['success']:
         svg_content = result['variants'][0]['svg']
@@ -143,14 +144,19 @@ async def example_style_comparison():
         
         request = SVGGenerationRequest(
             description=base_description,
-            size="256x256",  # Smaller for faster generation
+            size="1024x1024",  # Smaller for faster generation
             num_variants=1,
             vector_quality="fast",  # Faster for example
             preprocess=True,
-            **style_config
+            preprocess_colors=8,
+            preprocess_window=5,
+            preprocess_passes=2,
+            style=style_config['style'],
+            color_palette=style_config['color_palette'],
+            api_key=os.getenv('OPENAI_API_KEY') or ""
         )
         
-        result = await generator.generate_svg(request)
+        result = await generator.generate_svg(request, output_dir=dirs["originals"].parent)
         
         if result['success']:
             filename = f"example_mountain_{style_config['style']}.svg"
