@@ -21,9 +21,17 @@ from .svg_cleaner import SVGCleaner
 class SVGGenerator:
     """Main SVG generation class using OpenAI + VTracer pipeline"""
     
-    def __init__(self):
-        self.client = openai.OpenAI(api_key=os.getenv('OPENAI_API_KEY'))
+    def __init__(self, api_key: Optional[str] = None):
+        self.api_key = api_key
+        self.client = None
         self.cleaner = SVGCleaner()
+    
+    def _get_client(self, api_key: str):
+        """Get or create OpenAI client with the provided API key"""
+        if self.client is None or self.api_key != api_key:
+            self.api_key = api_key
+            self.client = openai.OpenAI(api_key=api_key)
+        return self.client
     
     async def generate_svg(self, request: SVGGenerationRequest) -> Dict[str, Any]:
         """Generate SVG from text description using LLM + vectorization pipeline"""
@@ -124,8 +132,9 @@ class SVGGenerator:
         """Generate images using OpenAI API"""
         
         try:
+            client = self._get_client(request.api_key)
             response = await asyncio.to_thread(
-                self.client.images.generate,
+                client.images.generate,
                 model='gpt-image-1',
                 prompt=prompt,
                 n=min(request.num_variants, 3),  # Request all variants at once, up to 3

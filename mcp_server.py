@@ -9,17 +9,25 @@ from typing import Dict, List, Optional, Any
 
 from fastmcp import FastMCP
 
-from .src.models import SVGGenerationRequest
-from .src.svg_generator import SVGGenerator
-from .src.svg_cleaner import SVGCleaner
+from src.models import SVGGenerationRequest
+from src.svg_generator import SVGGenerator
+from src.svg_cleaner import SVGCleaner
 
 mcp = FastMCP("SVG Designer")
 
 # Initialize generator
-svg_generator = SVGGenerator()
+svg_generator = None
+
+def get_svg_generator():
+    """Lazy initialization of SVG generator"""
+    global svg_generator
+    if svg_generator is None:
+        svg_generator = SVGGenerator()
+    return svg_generator
 
 @mcp.tool()
 async def generate_svg_from_description(
+    api_key: str,
     description: str,
     style: Optional[str] = None,
     color_palette: Optional[str] = None, 
@@ -34,6 +42,7 @@ async def generate_svg_from_description(
     """Generate professional SVG logos/icons from natural language descriptions using AI image generation + vectorization.
     
     Args:
+        api_key: OpenAI API key for image generation
         description: Natural language description of the desired logo/icon
         style: Optional style preference (modern, classic, minimalist, tech, creative, abstract)
         color_palette: Optional color preference (vibrant, monochrome, pastel, bold, neutral)
@@ -49,14 +58,8 @@ async def generate_svg_from_description(
         Dictionary with success status, SVG variants, and metadata
     """
     
-    if not os.getenv('OPENAI_API_KEY'):
-        return {
-            'success': False,
-            'error': 'OpenAI API key not found. Please set OPENAI_API_KEY environment variable.',
-            'variants': []
-        }
-    
     request = SVGGenerationRequest(
+        api_key=api_key,
         description=description,
         style=style,
         color_palette=color_palette,
@@ -69,7 +72,7 @@ async def generate_svg_from_description(
         preprocess_passes=max(1, min(preprocess_passes, 4))
     )
     
-    return await svg_generator.generate_svg(request)
+    return await get_svg_generator().generate_svg(request)
 
 @mcp.tool()
 async def convert_image_to_svg(
@@ -95,7 +98,9 @@ async def convert_image_to_svg(
     """
     
     try:
-        svg_content = await svg_generator._convert_to_svg(
+        # Create a temporary SVGGenerator instance for this conversion
+        temp_generator = SVGGenerator()
+        svg_content = await temp_generator._convert_to_svg(
             image_base64, 
             quality, 
             save_images=True, 
@@ -148,7 +153,7 @@ def clean_svg_artifacts(svg_content: str) -> Dict[str, Any]:
         }
 
 @mcp.tool()
-def list_generation_options() -> Dict[str, List[str]]:
+def list_generation_options() -> Dict[str, Any]:
     """List all available options for SVG generation.
     
     Returns:

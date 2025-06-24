@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 
 class SVGGenerationRequest(BaseModel):
     """Request model for SVG generation from text description"""
+    api_key: str = Field(..., description="OpenAI API key for image generation")
     description: str = Field(..., description="Natural language description of the desired logo/icon")
     style: Optional[str] = Field(default=None, description="Style preference: modern, classic, minimalist, tech, creative, abstract")
     color_palette: Optional[str] = Field(default=None, description="Color preference: vibrant, monochrome, pastel, bold, neutral")
