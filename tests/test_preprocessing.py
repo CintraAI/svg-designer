@@ -291,7 +291,7 @@ async def test_synthetic_image():
         
         # Add controlled noise
         noise_pixels = np.random.random(img.shape[:2]) < 0.05  # 5% noise
-        img[noise_pixels] = np.random.randint(0, 256, (np.sum(noise_pixels), 3))
+        img[noise_pixels] = np.random.randint(0, 256, (int(np.sum(noise_pixels)), 3))
         
         # Gaussian noise
         gaussian_noise = np.random.normal(0, 20, img.shape).astype(np.int16)
