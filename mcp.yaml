@@ -2,7 +2,6 @@ mcpServers:
   svg-designer:
     command: python
     args:
-      - -m
-      - svg_designer.server
+      - mcp_server.py
     env:
       PYTHONPATH: .
